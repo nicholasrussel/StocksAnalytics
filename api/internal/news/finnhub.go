@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -32,12 +33,20 @@ func (i Item) Snippet(max int) string {
 type FinnhubClient struct {
 	apiKey string
 	http   *http.Client
+
+	// Used only by the paced methods in finnhub_market.go (screener).
+	paceMu  sync.Mutex
+	paceAt  time.Time
+	minGap  time.Duration
+	retryIn time.Duration // wait after HTTP 429 before the single retry
 }
 
 func NewFinnhubClient(apiKey string) *FinnhubClient {
 	return &FinnhubClient{
-		apiKey: apiKey,
-		http:   &http.Client{Timeout: 10 * time.Second},
+		apiKey:  apiKey,
+		http:    &http.Client{Timeout: 10 * time.Second},
+		minGap:  1100 * time.Millisecond, // free tier: 60 calls/minute
+		retryIn: 15 * time.Second,
 	}
 }
 

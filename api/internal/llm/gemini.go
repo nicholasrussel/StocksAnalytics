@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -297,6 +298,102 @@ sentiment: positif|netral|negatif (dampaknya terhadap pasar)`, sb.String())
 		result[p.ID-1] = a
 	}
 	return result, nil
+}
+
+// CandidateInput is what the model is told about one screener candidate. Every
+// figure it may mention must appear in Facts or Risks.
+type CandidateInput struct {
+	Ticker   string
+	Name     string
+	Industry string
+	Facts    []string
+	Risks    []string
+}
+
+var (
+	numberToken = regexp.MustCompile(`\d+(?:[.,]\d+)?`)
+	// Names of SEC forms contain digits but are not figures.
+	formNames = strings.NewReplacer("10-Q", "", "10-K", "", "8-K", "", "10-q", "", "10-k", "", "8-k", "")
+)
+
+// GroundedNumbers reports whether every number in text also appears in source.
+// It is the guard against the model inventing figures.
+func GroundedNumbers(text, source string) bool {
+	for _, n := range numberToken.FindAllString(formNames.Replace(text), -1) {
+		if !strings.Contains(source, n) {
+			return false
+		}
+	}
+	return true
+}
+
+// ExplainCandidates asks for a one-or-two sentence explanation per candidate,
+// in a single request. A ticker is missing from the result when the model
+// skipped it or its text mentioned a number that is not in the input; callers
+// should then show the facts without an explanation.
+func (c *GeminiClient) ExplainCandidates(ctx context.Context, in []CandidateInput) (map[string]string, error) {
+	if len(in) == 0 {
+		return map[string]string{}, nil
+	}
+
+	var sb strings.Builder
+	source := map[string]string{}
+	for _, cand := range in {
+		sb.WriteString(fmt.Sprintf("[%s] %s", cand.Ticker, cand.Name))
+		if cand.Industry != "" {
+			sb.WriteString(" — industri: " + cand.Industry)
+		}
+		sb.WriteString("\n")
+		var src strings.Builder
+		for _, l := range cand.Facts {
+			sb.WriteString("- " + l + "\n")
+			src.WriteString(l + "\n")
+		}
+		for _, r := range cand.Risks {
+			sb.WriteString("- Risiko: " + r + "\n")
+			src.WriteString(r + "\n")
+		}
+		sb.WriteString("\n")
+		source[cand.Ticker] = src.String()
+	}
+
+	prompt := fmt.Sprintf(`Kamu adalah analis saham untuk investor retail Indonesia. Berikut saham yang lolos penyaringan pertumbuhan dari laporan keuangan resmi.
+
+%s
+Untuk setiap saham tulis 1–2 kalimat Bahasa Indonesia (maksimal 220 karakter): mengapa angka-angka ini menarik diteliti, dan satu hal konkret yang perlu dicek di laporan 10-Q atau 10-K berikutnya.
+Aturan: hanya boleh memakai angka yang tertulis di data, persis seperti penulisannya. Jangan menyarankan beli atau jual, jangan memprediksi harga, jangan menambah fakta tentang perusahaan di luar data.
+Respons JSON (jangan tambahkan teks lain):
+{"items":[{"ticker":"ABCD","summary":"..."}]}`, sb.String())
+
+	text, err := c.generateWithLimit(ctx, prompt, 2048)
+	if err != nil {
+		return nil, err
+	}
+
+	var parsed struct {
+		Items []struct {
+			Ticker  string `json:"ticker"`
+			Summary string `json:"summary"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(stripCodeFence(text)), &parsed); err != nil {
+		return nil, fmt.Errorf("gemini: failed to parse candidate explanations: %w — raw: %.200s", err, text)
+	}
+
+	out := map[string]string{}
+	for _, item := range parsed.Items {
+		src, known := source[item.Ticker]
+		summary := strings.TrimSpace(item.Summary)
+		if !known || summary == "" || len([]rune(summary)) > 320 {
+			continue
+		}
+		if !GroundedNumbers(summary, src) {
+			slog.Warn("gemini: explanation dropped, number not in input", "ticker", item.Ticker)
+			continue
+		}
+		out[item.Ticker] = summary
+	}
+	return out, nil
 }
 
 // stripCodeFence removes markdown code fences (```json ... ```) from Gemini responses.

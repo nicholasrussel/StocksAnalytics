@@ -9,6 +9,9 @@ on:
 jobs:
   news-notify:
     runs-on: ubuntu-latest
+    # Tiap Senin kedua cron di atas aktif sekaligus (dua event terpisah). Tanpa
+    # filter ini job ini jalan dua kali dan pesan market/sektor terkirim dobel.
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 1 * * *'
     defaults:
       run:
         working-directory: api

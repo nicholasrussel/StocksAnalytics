@@ -56,6 +56,7 @@ Alur singkat:
 3. Worker terjadwal (GitHub Actions) mengambil berita → Gemini menganalisis → berita penting dikirim ke Telegram.
 4. Setiap minggu worker memperbarui scorecard fundamental.
 5. Dashboard membaca data dari Go API dan menampilkannya per halaman.
+6. Tiap Sabtu **Radar Kandidat** menyaring saham US dari laporan keuangan SEC dan mengirim maksimal 5 kandidat riset ke Telegram.
 
 ## Screenshot
 
@@ -104,6 +105,19 @@ Performa harian ETF sektor:
 Berita ekonomi global, minyak, geopolitik, dan BTC.
 
 ![Markets](docs/screenshots/markets.png)
+
+### Radar Kandidat (screener)
+
+Tiap Sabtu 08.00 WIB worker menyaring ribuan emiten US (data SEC XBRL → market cap dan harga Finnhub → pembelian insider Form 4), memberi skor 0–100, lalu mengirim maksimal 5 kandidat ke Telegram lengkap dengan angka, risiko, dan tautan. Tiap awal bulan terkirim rapor yang membandingkan kandidat lama dengan ETF small-cap IWM. Ini kandidat riset, bukan sinyal beli/jual. Rancangan lengkap: [docs/PERANCANGAN-screener-kandidat-bagger.md](docs/PERANCANGAN-screener-kandidat-bagger.md).
+
+```bash
+cd api
+go run ./cmd/worker -jobs=screener -dry-run   # cetak hasil, tanpa simpan/kirim
+go run ./cmd/worker -jobs=screener            # simpan + kirim ke Telegram
+go run ./cmd/worker -jobs=screener-report     # rapor kandidat berumur >= 3 bulan
+```
+
+Butuh migrasi `0003_screener.sql`, secret `SEC_USER_AGENT` (nama app + email), dan opsional variabel repo `WEB_BASE_URL` untuk tautan "Detail di web".
 
 ### Notifikasi Telegram
 

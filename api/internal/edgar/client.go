@@ -23,6 +23,7 @@ const (
 type Client struct {
 	http      *http.Client
 	userAgent string
+	dataURL   string // base of data.sec.gov; overridable in tests
 	cikCache  map[string]cikEntry
 }
 
@@ -33,8 +34,9 @@ type cikEntry struct {
 
 func NewClient(userAgent string) *Client {
 	return &Client{
-		http:      &http.Client{Timeout: 20 * time.Second},
+		http:      &http.Client{Timeout: 60 * time.Second},
 		userAgent: userAgent,
+		dataURL:   dataBase,
 		cikCache:  make(map[string]cikEntry),
 	}
 }
@@ -246,15 +248,26 @@ func (c *Client) fetchXML(ctx context.Context, url string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
+// rawDocName drops the directory SEC puts in front of Form 4 primary documents
+// ("xslF345X06/form4.xml"). That path serves an HTML rendering; the XML itself
+// is the same file name at the top of the filing folder.
+func rawDocName(primaryDoc string) string {
+	if i := strings.LastIndex(primaryDoc, "/"); i >= 0 {
+		return primaryDoc[i+1:]
+	}
+	return primaryDoc
+}
+
 func (c *Client) parseForm4(ctx context.Context, cik cikEntry, ref filingRef) ([]InsiderTransaction, error) {
 	accNoDash := strings.ReplaceAll(ref.accession, "-", "")
-	baseName := strings.TrimSuffix(strings.TrimSuffix(ref.primaryDoc, ".htm"), ".html")
+	docName := rawDocName(ref.primaryDoc)
+	baseName := strings.TrimSuffix(strings.TrimSuffix(docName, ".htm"), ".html")
 
 	// Build candidate XML URLs in priority order
 	candidates := []string{}
-	if strings.HasSuffix(ref.primaryDoc, ".xml") {
+	if strings.HasSuffix(docName, ".xml") {
 		candidates = append(candidates, fmt.Sprintf("%s/%s/%s/%s",
-			archiveBase, cik.numeric, accNoDash, ref.primaryDoc))
+			archiveBase, cik.numeric, accNoDash, docName))
 	} else if ref.inlineXBRL {
 		// iXBRL companion has _htm.xml suffix
 		candidates = append(candidates, fmt.Sprintf("%s/%s/%s/%s_htm.xml",
@@ -324,6 +337,7 @@ func (c *Client) GetInsiderTransactions(ctx context.Context, ticker string, fili
 	}
 
 	var all []InsiderTransaction
+	failed := 0
 	for _, ref := range refs {
 		// SEC rate limit: max 10 req/sec; 200ms keeps us well under
 		select {
@@ -333,9 +347,14 @@ func (c *Client) GetInsiderTransactions(ctx context.Context, ticker string, fili
 		}
 		txns, err := c.parseForm4(ctx, cik, ref)
 		if err != nil {
+			failed++
 			continue // skip unparseable filings
 		}
 		all = append(all, txns...)
+	}
+	if len(refs) > 0 && failed == len(refs) {
+		// Better an error than a misleading "no insider activity".
+		return nil, fmt.Errorf("edgar: none of %d Form 4 filings for %s could be read", len(refs), ticker)
 	}
 
 	sort.Slice(all, func(i, j int) bool {

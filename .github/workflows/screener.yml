@@ -1,0 +1,64 @@
+name: Screener Kandidat
+
+on:
+  schedule:
+    - cron: '0 1 * * 6'     # Sabtu 08:00 WIB — radar kandidat mingguan
+    - cron: '30 1 1 * *'    # tanggal 1, 08:30 WIB — rapor bulanan
+  workflow_dispatch:
+    inputs:
+      job:
+        description: 'Job yang dijalankan'
+        type: choice
+        options: [screener, screener-report]
+        default: screener
+      dry_run:
+        description: 'Dry run (cetak hasil di log, tidak menyimpan atau mengirim Telegram)'
+        type: boolean
+        default: true
+
+concurrency:
+  group: screener
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30   # ±400 panggilan Finnhub pada batas 60/menit + SEC
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: api/go.mod
+          cache-dependency-path: api/go.sum
+
+      - name: Pilih job
+        id: pick
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_JOB: ${{ inputs.job }}
+          INPUT_DRY: ${{ inputs.dry_run }}
+        run: |
+          case "$SCHEDULE" in
+            '0 1 * * 6')  JOBS='screener' ;;
+            '30 1 1 * *') JOBS='screener-report' ;;
+            *)            JOBS="$INPUT_JOB" ;;
+          esac
+          FLAGS=''
+          if [ "$INPUT_DRY" = 'true' ]; then FLAGS='-dry-run'; fi
+          echo "jobs=$JOBS" >> "$GITHUB_OUTPUT"
+          echo "flags=$FLAGS" >> "$GITHUB_OUTPUT"
+
+      - name: Jalankan worker
+        working-directory: api
+        env:
+          JOBS: ${{ steps.pick.outputs.jobs }}
+          FLAGS: ${{ steps.pick.outputs.flags }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          WEB_BASE_URL: ${{ vars.WEB_BASE_URL }}
+        run: go run ./cmd/worker -jobs="$JOBS" $FLAGS

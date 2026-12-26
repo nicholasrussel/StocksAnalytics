@@ -28,6 +28,7 @@ func main() {
 	_ = godotenv.Load()
 
 	jobs := flag.String("jobs", "", "comma-separated list of jobs to run")
+	dryRun := flag.Bool("dry-run", false, "screener jobs: print the result without saving or sending anything")
 	flag.Parse()
 
 	if *jobs == "" {
@@ -77,6 +78,10 @@ func main() {
 			runMarketNotify(ctx, db, bot, finnhub, gemini)
 		case "sector-notify":
 			runSectorNotify(ctx, db, bot, finnhub)
+		case "screener":
+			runScreener(ctx, db, bot, finnhub, gemini, *dryRun)
+		case "screener-report":
+			runScreenerReport(ctx, db, bot, finnhub, *dryRun)
 		default:
 			slog.Warn("unknown job", "job", job)
 		}
