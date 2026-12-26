@@ -1,16 +1,21 @@
-name: jobs
+name: News Jam Pasar US
+
+# Alert berita yang hampir real-time, hanya saat pasar US buka, supaya menit
+# GitHub Actions tidak habis. Pesan harian (market, sektor) dan fundamentals ada
+# di daily.yml; radar kandidat ada di screener.yml.
+#
+# Pasar US buka 09.30-16.00 ET = 13.30-20.00 UTC (musim panas) atau
+# 14.30-21.00 UTC (musim dingin). Jam 13-21 UTC menutup keduanya.
 
 on:
   schedule:
-    - cron: '7,37 * * * *'   # news, filings, analyze, notify
-    - cron: '30 0 * * *'     # digest 07.30 WIB
-    - cron: '23 2 * * *'     # fundamentals, maintenance
-    - cron: '41 3 * * 1'     # sync-companies mingguan
+    - cron: '7 13-21 * * 1-5'   # menit ke-7 tiap jam, Senin-Jumat: news, analyze, notify
   workflow_dispatch:
     inputs:
       job:
         description: 'Nama job, dipisah koma'
         required: true
+        default: 'news,analyze,notify'
 
 concurrency:
   group: jobs
@@ -29,16 +34,9 @@ jobs:
       - name: Pilih job
         id: pick
         env:
-          SCHEDULE: ${{ github.event.schedule }}
           INPUT_JOB: ${{ inputs.job }}
         run: |
-          case "$SCHEDULE" in
-            '7,37 * * * *') JOBS='news,filings,analyze,notify' ;;
-            '30 0 * * *')   JOBS='digest' ;;
-            '23 2 * * *')   JOBS='fundamentals,maintenance' ;;
-            '41 3 * * 1')   JOBS='sync-companies' ;;
-            *)              JOBS="$INPUT_JOB" ;;
-          esac
+          if [ -n "$INPUT_JOB" ]; then JOBS="$INPUT_JOB"; else JOBS='news,analyze,notify'; fi
           echo "jobs=$JOBS" >> "$GITHUB_OUTPUT"
       - name: Jalankan worker
         working-directory: api
@@ -48,7 +46,5 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
-          MARKETAUX_API_KEY: ${{ secrets.MARKETAUX_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: go run ./cmd/worker -jobs="$JOBS"

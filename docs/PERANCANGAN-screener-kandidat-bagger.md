@@ -201,7 +201,7 @@ Tombol **➕ Watching** akan memotong langkah "buka web lalu ketik ticker". Ini 
 - ~~Halaman `/watchlist/[ticker]` untuk ticker di luar watchlist~~ — halaman memakai ticker dari URL, jadi bisa dibuka (tautan "Detail di web" hanya muncul bila variabel repo `WEB_BASE_URL` diisi).
 - ~~`daily.yml` jalan dua kali tiap Senin~~ — diperbaiki dengan `if` pada job `news-notify`.
 - **Bug lama yang ditemukan saat dry-run:** pembacaan Form 4 di klien EDGAR selalu mengembalikan nol transaksi karena SEC memberi path `xslF345X06/form4.xml` (halaman HTML), bukan XML-nya. Sudah diperbaiki (`rawDocName`) dan kini gagal dengan error, bukan diam-diam kosong. Kartu "Transaksi Insider" di halaman saham ikut terdampak.
-- Dua workflow lama (`jobs.yml` tiap 30 menit dan `daily.yml`) sama-sama menjalankan news/analyze/notify. Belum diubah; perlu keputusan mana yang dipakai.
+- ~~`jobs.yml` (tiap 30 menit, memanggil job yang belum ada) tumpang tindih dengan `daily.yml`~~ — `jobs.yml` dipangkas menjadi `news,analyze,notify` tiap jam pada jam pasar US (Senin–Jumat, 13–21 UTC, ±200 run per bulan).
 
 ## 9. Cara menjalankan
 
