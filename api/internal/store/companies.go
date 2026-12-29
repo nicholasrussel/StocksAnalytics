@@ -13,14 +13,15 @@ type Company struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-func (db *DB) UpsertCompany(ctx context.Context, ticker, name string) error {
+// EnsureCompany creates the company row if it does not exist yet. An existing
+// row is left untouched: companies are shared by all users, so one user's input
+// must never rename a company for everyone else.
+func (db *DB) EnsureCompany(ctx context.Context, ticker, name string) error {
 	ticker = strings.ToUpper(strings.TrimSpace(ticker))
 	_, err := db.Exec(ctx, `
 		INSERT INTO companies (ticker, name, updated_at)
 		VALUES ($1, $2, now())
-		ON CONFLICT (ticker) DO UPDATE
-		  SET name       = COALESCE(NULLIF(EXCLUDED.name, ''), companies.name),
-		      updated_at = now()
+		ON CONFLICT (ticker) DO NOTHING
 	`, ticker, name)
 	return err
 }

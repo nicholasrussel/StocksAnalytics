@@ -17,7 +17,7 @@ export async function StockAnalysis({ ticker, email }: { ticker: string; email: 
   let errorMsg = "";
 
   try {
-    const res = await goFetch(`/v1/stocks/${ticker}/analyze`, email);
+    const res = await goFetch(`/v1/stocks/${encodeURIComponent(ticker)}/analyze`, email);
     if (res.ok) {
       analysis = await res.json();
       console.log("json analysis ==",analysis)

@@ -117,7 +117,7 @@ export async function InsiderTrading({ ticker, email }: { ticker: string; email:
   let error = "";
 
   try {
-    const res = await goFetch(`/v1/stocks/${ticker}/insider-trading`, email);
+    const res = await goFetch(`/v1/stocks/${encodeURIComponent(ticker)}/insider-trading`, email);
     if (res.ok) {
       txns = await res.json();
     } else {

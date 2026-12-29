@@ -193,7 +193,7 @@ export async function FundamentalsAnalysis({ ticker, email }: { ticker: string; 
   let error = "";
 
   try {
-    const res = await goFetch(`/v1/stocks/${ticker}/fundamentals`, email);
+    const res = await goFetch(`/v1/stocks/${encodeURIComponent(ticker)}/fundamentals`, email);
     if (res.ok) {
       data = await res.json();
     } else {

@@ -25,7 +25,7 @@ export async function addToWatchlist(ticker: string, name: string, status: strin
 
 export async function removeFromWatchlist(ticker: string) {
   const email = await getEmail();
-  const res = await goFetch(`/v1/watchlist/${ticker}`, email, {
+  const res = await goFetch(`/v1/watchlist/${encodeURIComponent(ticker)}`, email, {
     method: "DELETE",
   });
   if (!res.ok) throw new Error("failed to remove from watchlist");

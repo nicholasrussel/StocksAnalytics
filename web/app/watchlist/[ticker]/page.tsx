@@ -25,7 +25,7 @@ export default async function StockPage({ params }: Props) {
   let news: NewsItem[] = [];
   let newsError = "";
   try {
-    const res = await goFetch(`/v1/stocks/${symbol}/news`, email);
+    const res = await goFetch(`/v1/stocks/${encodeURIComponent(symbol)}/news`, email);
     if (res.ok) news = await res.json();
     else newsError = `Error ${res.status}`;
   } catch {

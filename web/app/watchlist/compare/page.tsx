@@ -43,7 +43,7 @@ export default async function ComparePage({ searchParams }: Props) {
   let entries: CompareEntry[] = [];
   let fetchError = "";
   try {
-    const res = await goFetch(`/v1/stocks/compare?tickers=${tickers.join(",")}`, email);
+    const res = await goFetch(`/v1/stocks/compare?tickers=${encodeURIComponent(tickers.join(","))}`, email);
     if (res.ok) entries = await res.json();
     else fetchError = `Error ${res.status}`;
   } catch {

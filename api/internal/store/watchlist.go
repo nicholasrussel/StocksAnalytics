@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 )
@@ -41,23 +42,51 @@ func (db *DB) GetWatchlist(ctx context.Context, userID string) ([]WatchlistItem,
 	return items, rows.Err()
 }
 
+// MaxWatchlistItems caps the tickers one user can follow, which also bounds how
+// much news/analysis API quota a single user can consume.
+const MaxWatchlistItems = 30
+
+var ErrWatchlistFull = errors.New("watchlist is full")
+
 func (db *DB) AddToWatchlist(ctx context.Context, userID, ticker, name, status string) (*WatchlistItem, error) {
 	ticker = strings.ToUpper(strings.TrimSpace(ticker))
-	if err := db.UpsertCompany(ctx, ticker, name); err != nil {
+
+	// Changing the status of a ticker already on the list is always allowed;
+	// only a new ticker counts against the limit.
+	var count int
+	var exists bool
+	if err := db.QueryRow(ctx, `
+		SELECT count(*), COALESCE(bool_or(ticker = $2), false)
+		FROM watchlist_items WHERE user_id = $1
+	`, userID, ticker).Scan(&count, &exists); err != nil {
+		return nil, err
+	}
+	if !exists && count >= MaxWatchlistItems {
+		return nil, ErrWatchlistFull
+	}
+
+	if err := db.EnsureCompany(ctx, ticker, name); err != nil {
 		return nil, err
 	}
 
 	var it WatchlistItem
 	err := db.QueryRow(ctx, `
-		INSERT INTO watchlist_items (user_id, ticker, status)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (user_id, ticker) DO UPDATE
-		  SET status = EXCLUDED.status
-		RETURNING ticker, $4::text AS name, status, note, added_at
-	`, userID, ticker, status, name).Scan(
+		WITH ins AS (
+			INSERT INTO watchlist_items (user_id, ticker, status)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (user_id, ticker) DO UPDATE
+			  SET status = EXCLUDED.status
+			RETURNING ticker, status, note, added_at
+		)
+		SELECT ins.ticker, c.name, ins.status, ins.note, ins.added_at
+		FROM ins JOIN companies c ON c.ticker = ins.ticker
+	`, userID, ticker, status).Scan(
 		&it.Ticker, &it.Name, &it.Status, &it.Note, &it.AddedAt,
 	)
-	return &it, err
+	if err != nil {
+		return nil, err
+	}
+	return &it, nil
 }
 
 func (db *DB) RemoveFromWatchlist(ctx context.Context, userID, ticker string) error {

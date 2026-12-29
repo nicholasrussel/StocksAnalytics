@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -50,13 +51,24 @@ func NewFinnhubClient(apiKey string) *FinnhubClient {
 	}
 }
 
-func (c *FinnhubClient) FetchMarketNews(ctx context.Context, category string) ([]Item, error) {
-	url := fmt.Sprintf("https://finnhub.io/api/v1/news?category=%s&token=%s", category, c.apiKey)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+// get issues a GET to a Finnhub endpoint. Parameters are query-escaped and the
+// key travels in a header, so it never appears in a URL (and therefore never in
+// a logged network error). The caller closes the body.
+func (c *FinnhubClient) get(ctx context.Context, endpoint string, params url.Values) (*http.Response, error) {
+	u := "https://finnhub.io/api/v1/" + endpoint
+	if len(params) > 0 {
+		u += "?" + params.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.http.Do(req)
+	req.Header.Set("X-Finnhub-Token", c.apiKey)
+	return c.http.Do(req)
+}
+
+func (c *FinnhubClient) FetchMarketNews(ctx context.Context, category string) ([]Item, error) {
+	resp, err := c.get(ctx, "news", url.Values{"category": {category}})
 	if err != nil {
 		return nil, err
 	}
@@ -104,12 +116,7 @@ type ETFQuote struct {
 
 // GetQuote fetches the real-time quote for a single symbol (stock or ETF) from Finnhub.
 func (c *FinnhubClient) GetQuote(ctx context.Context, symbol string) (*ETFQuote, error) {
-	url := fmt.Sprintf("https://finnhub.io/api/v1/quote?symbol=%s&token=%s", symbol, c.apiKey)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := c.http.Do(req)
+	resp, err := c.get(ctx, "quote", url.Values{"symbol": {symbol}})
 	if err != nil {
 		return nil, err
 	}
@@ -129,20 +136,11 @@ func (c *FinnhubClient) GetQuote(ctx context.Context, symbol string) (*ETFQuote,
 }
 
 func (c *FinnhubClient) FetchCompanyNews(ctx context.Context, ticker string, from, to time.Time) ([]Item, error) {
-	url := fmt.Sprintf(
-		"https://finnhub.io/api/v1/company-news?symbol=%s&from=%s&to=%s&token=%s",
-		ticker,
-		from.Format("2006-01-02"),
-		to.Format("2006-01-02"),
-		c.apiKey,
-	)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := c.http.Do(req)
+	resp, err := c.get(ctx, "company-news", url.Values{
+		"symbol": {ticker},
+		"from":   {from.Format("2006-01-02")},
+		"to":     {to.Format("2006-01-02")},
+	})
 	if err != nil {
 		return nil, err
 	}

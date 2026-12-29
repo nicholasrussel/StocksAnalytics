@@ -91,7 +91,7 @@ func (s *Server) getWatchlist(c *gin.Context) {
 	user := c.MustGet("user").(*store.User)
 	items, err := s.db.GetWatchlist(c.Request.Context(), user.ID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		fail(c, http.StatusInternalServerError, "internal error", err)
 		return
 	}
 	c.JSON(http.StatusOK, items)
@@ -104,19 +104,38 @@ func (s *Server) addToWatchlist(c *gin.Context) {
 		Name   string `json:"name"`
 		Status string `json:"status"`
 	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
 		return
+	}
+	ticker, ok := normalizeTicker(body.Ticker)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid ticker"})
+		return
+	}
+	name, ok := cleanName(body.Name)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid name"})
+		return
+	}
+	if name == "" {
+		name = ticker
 	}
 	if body.Status == "" {
 		body.Status = "watching"
 	}
-	if body.Name == "" {
-		body.Name = body.Ticker
+	if !validStatus(body.Status) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid status"})
+		return
 	}
-	item, err := s.db.AddToWatchlist(c.Request.Context(), user.ID, body.Ticker, body.Name, body.Status)
+	item, err := s.db.AddToWatchlist(c.Request.Context(), user.ID, ticker, name, body.Status)
+	if errors.Is(err, store.ErrWatchlistFull) {
+		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("watchlist is full (max %d tickers)", store.MaxWatchlistItems)})
+		return
+	}
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		fail(c, http.StatusInternalServerError, "internal error", err)
 		return
 	}
 	c.JSON(http.StatusCreated, item)
@@ -124,15 +143,22 @@ func (s *Server) addToWatchlist(c *gin.Context) {
 
 func (s *Server) removeFromWatchlist(c *gin.Context) {
 	user := c.MustGet("user").(*store.User)
-	if err := s.db.RemoveFromWatchlist(c.Request.Context(), user.ID, c.Param("ticker")); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	ticker, ok := tickerParam(c)
+	if !ok {
+		return
+	}
+	if err := s.db.RemoveFromWatchlist(c.Request.Context(), user.ID, ticker); err != nil {
+		fail(c, http.StatusInternalServerError, "internal error", err)
 		return
 	}
 	c.Status(http.StatusNoContent)
 }
 
 func (s *Server) getStockNews(c *gin.Context) {
-	ticker := strings.ToUpper(c.Param("ticker"))
+	ticker, ok := tickerParam(c)
+	if !ok {
+		return
+	}
 	to := time.Now()
 	from := to.AddDate(0, 0, -7)
 	ctx := c.Request.Context()
@@ -171,7 +197,10 @@ func (s *Server) getStockNews(c *gin.Context) {
 }
 
 func (s *Server) getStockAnalysis(c *gin.Context) {
-	ticker := strings.ToUpper(c.Param("ticker"))
+	ticker, ok := tickerParam(c)
+	if !ok {
+		return
+	}
 	to := time.Now()
 	from := to.AddDate(0, 0, -7)
 	ctx := c.Request.Context()
@@ -205,7 +234,7 @@ func (s *Server) getStockAnalysis(c *gin.Context) {
 
 	analysis, err := s.gemini.AnalyzeStockNews(ctx, ticker, combined)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		fail(c, http.StatusBadGateway, "analysis unavailable", err)
 		return
 	}
 	c.JSON(http.StatusOK, analysis)
@@ -219,7 +248,7 @@ func (s *Server) createTelegramLinkToken(c *gin.Context) {
 	}
 	token, err := s.db.CreateLinkToken(c.Request.Context(), user.ID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		fail(c, http.StatusInternalServerError, "internal error", err)
 		return
 	}
 	link := "https://t.me/" + s.botUsername + "?start=" + token
@@ -377,7 +406,10 @@ func (s *Server) getSectors(c *gin.Context) {
 }
 
 func (s *Server) getFundamentals(c *gin.Context) {
-	ticker := strings.ToUpper(c.Param("ticker"))
+	ticker, ok := tickerParam(c)
+	if !ok {
+		return
+	}
 	ctx := c.Request.Context()
 
 	// Return cached scorecard if fresh (< 24h)
@@ -504,10 +536,19 @@ func (s *Server) compareStocks(c *gin.Context) {
 	}
 	var tickers []string
 	for _, t := range strings.Split(raw, ",") {
-		t = strings.ToUpper(strings.TrimSpace(t))
-		if t != "" {
-			tickers = append(tickers, t)
+		if strings.TrimSpace(t) == "" {
+			continue
 		}
+		t, ok := normalizeTicker(t)
+		if !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid ticker"})
+			return
+		}
+		tickers = append(tickers, t)
+	}
+	if len(tickers) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "tickers required"})
+		return
 	}
 	if len(tickers) > 5 {
 		tickers = tickers[:5]
@@ -539,11 +580,14 @@ func (s *Server) compareStocks(c *gin.Context) {
 }
 
 func (s *Server) getInsiderTrading(c *gin.Context) {
-	ticker := strings.ToUpper(c.Param("ticker"))
+	ticker, ok := tickerParam(c)
+	if !ok {
+		return
+	}
 	// Fetch up to 12 Form 4 filings from SEC EDGAR; each may contain multiple transactions
 	txns, err := s.edgar.GetInsiderTransactions(c.Request.Context(), ticker, 12)
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		fail(c, http.StatusBadGateway, "insider data unavailable", err)
 		return
 	}
 	if txns == nil {
