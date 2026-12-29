@@ -22,7 +22,7 @@ func TestInactiveUsersLoseAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(db.Close) // registered first, so it runs after the row cleanup below
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	emails := map[string]string{
@@ -119,7 +119,7 @@ func TestLinkTokenSingleUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(db.Close) // registered first, so it runs after the row cleanup below
 
 	email := fmt.Sprintf("zz-token-%d@example.invalid", time.Now().UnixNano())
 	t.Cleanup(func() {
@@ -167,5 +167,58 @@ func TestLinkTokenSingleUse(t *testing.T) {
 	}
 	if _, err := db.UseLinkToken(ctx, "does-not-exist", -9100000101); err != ErrTokenNotFound {
 		t.Errorf("unknown token = %v, want ErrTokenNotFound", err)
+	}
+}
+
+// TestWatchlistLimitAndCompanyName covers the watchlist cap and the rule that
+// one user's input never renames a company shared with others.
+func TestWatchlistLimitAndCompanyName(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	db, err := New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close) // registered first, so it runs after the row cleanup below
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	email := "zz-limit-" + suffix + "@example.invalid"
+	prefix := "ZZ" + suffix[len(suffix)-3:]
+	t.Cleanup(func() {
+		db.Exec(ctx, `DELETE FROM users WHERE email = $1`, email) // cascades to watchlist_items
+		db.Exec(ctx, `DELETE FROM allowed_emails WHERE email = $1`, email)
+		db.Exec(ctx, `DELETE FROM companies WHERE ticker LIKE $1`, prefix+"%")
+	})
+	if _, err := db.Exec(ctx, `INSERT INTO allowed_emails (email, role) VALUES ($1, 'member')`, email); err != nil {
+		t.Fatal(err)
+	}
+	u, err := db.GetOrCreateUser(ctx, email, "lim")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < MaxWatchlistItems; i++ {
+		if _, err := db.AddToWatchlist(ctx, u.ID, fmt.Sprintf("%sA%02d", prefix, i), "Original Name", "watching"); err != nil {
+			t.Fatalf("add #%d: %v", i+1, err)
+		}
+	}
+	if _, err := db.AddToWatchlist(ctx, u.ID, prefix+"OVER", "x", "watching"); err != ErrWatchlistFull {
+		t.Errorf("31st ticker = %v, want ErrWatchlistFull", err)
+	}
+
+	// A ticker already on the list can still change status when the list is full.
+	first := prefix + "A00"
+	it, err := db.AddToWatchlist(ctx, u.ID, first, "Hijacked Name", "holding")
+	if err != nil {
+		t.Fatalf("status change on a full list: %v", err)
+	}
+	if it.Status != "holding" {
+		t.Errorf("status = %q, want holding", it.Status)
+	}
+	if it.Name != "Original Name" {
+		t.Errorf("company renamed to %q, want it to stay %q", it.Name, "Original Name")
 	}
 }
