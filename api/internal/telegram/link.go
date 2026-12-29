@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"strings"
 
@@ -58,7 +59,7 @@ func HandleMessage(ctx context.Context, links LinkStore, sender Sender, msg *Mes
 	if user.Name != nil && *user.Name != "" {
 		name = *user.Name
 	}
-	reply := fmt.Sprintf("✅ Berhasil terhubung!\n\nHai <b>%s</b>, akun Telegram kamu sudah terhubung ke Stock Research Dashboard.\nKamu akan mendapat notifikasi berita penting sesuai watchlist.", name)
+	reply := fmt.Sprintf("✅ Berhasil terhubung!\n\nHai <b>%s</b>, akun Telegram kamu sudah terhubung ke Stock Research Dashboard.\nKamu akan mendapat notifikasi berita penting sesuai watchlist.", html.EscapeString(name))
 	_ = sender.SendMessage(ctx, chatID, reply)
 	slog.Info("telegram linked", "user", user.Email, "chat_id", chatID)
 }

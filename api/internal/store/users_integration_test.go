@@ -106,3 +106,66 @@ func TestInactiveUsersLoseAccess(t *testing.T) {
 		t.Errorf("GetOrCreateUser for revoked email = %v, want ErrNotAllowed", err)
 	}
 }
+
+// TestLinkTokenSingleUse checks that concurrent redemptions of one token yield
+// exactly one winner, and that an expired token is rejected.
+func TestLinkTokenSingleUse(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	db, err := New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	email := fmt.Sprintf("zz-token-%d@example.invalid", time.Now().UnixNano())
+	t.Cleanup(func() {
+		db.Exec(ctx, `DELETE FROM users WHERE email = $1`, email)
+		db.Exec(ctx, `DELETE FROM allowed_emails WHERE email = $1`, email)
+	})
+	if _, err := db.Exec(ctx, `INSERT INTO allowed_emails (email, role) VALUES ($1, 'member')`, email); err != nil {
+		t.Fatal(err)
+	}
+	u, err := db.GetOrCreateUser(ctx, email, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	token, err := db.CreateLinkToken(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const racers = 8
+	results := make(chan error, racers)
+	for i := 0; i < racers; i++ {
+		go func(chat int64) {
+			_, err := db.UseLinkToken(ctx, token, chat)
+			results <- err
+		}(int64(-9100000000 - i))
+	}
+	wins := 0
+	for i := 0; i < racers; i++ {
+		if err := <-results; err == nil {
+			wins++
+		} else if err != ErrTokenUsed {
+			t.Errorf("loser got %v, want ErrTokenUsed", err)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("%d redemptions succeeded, want exactly 1", wins)
+	}
+
+	expired, _ := db.CreateLinkToken(ctx, u.ID)
+	if _, err := db.Exec(ctx, `UPDATE telegram_link_tokens SET expires_at = now() - interval '1 minute' WHERE token = $1`, expired); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UseLinkToken(ctx, expired, -9100000100); err != ErrTokenExpired {
+		t.Errorf("expired token = %v, want ErrTokenExpired", err)
+	}
+	if _, err := db.UseLinkToken(ctx, "does-not-exist", -9100000101); err != ErrTokenNotFound {
+		t.Errorf("unknown token = %v, want ErrTokenNotFound", err)
+	}
+}

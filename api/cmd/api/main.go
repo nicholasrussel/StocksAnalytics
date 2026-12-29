@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 	"github.com/tripleboys27/stock-dashboard/api/internal/api"
@@ -58,7 +60,19 @@ func main() {
 
 	r := api.NewServer(db, finnhub, marketaux, gemini, fmpClient, edgarClient, os.Getenv("TELEGRAM_BOT_USERNAME"), bot, os.Getenv("TELEGRAM_WEBHOOK_SECRET"))
 	slog.Info("starting api server", "port", port)
-	if err := r.Run(":" + port); err != nil {
+	// Explicit timeouts: r.Run() uses none, so a slow or stalled client could
+	// hold connections open indefinitely. The write timeout is generous because
+	// analysis and fundamentals call several upstream APIs.
+	srv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+	if err := srv.ListenAndServe(); err != nil {
 		slog.Error("server error", "err", err)
 		os.Exit(1)
 	}

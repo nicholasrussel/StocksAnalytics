@@ -96,7 +96,7 @@ export function TelegramLink({ alreadyLinked }: Props) {
             </Button>
           </div>
           <p className="text-xs text-zinc-400 dark:text-zinc-500">
-            Link berlaku 24 jam. Bot harus aktif (worker berjalan) untuk memproses koneksi.
+            Link berlaku 15 menit. Bot harus aktif (worker berjalan) untuk memproses koneksi.
           </p>
         </div>
       )}

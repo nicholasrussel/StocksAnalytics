@@ -7,7 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
+
+// LinkTokenTTL is how long a Telegram link stays valid. Whoever holds the link
+// can attach their chat to the account, so it is kept short.
+const LinkTokenTTL = 15 * time.Minute
 
 var ErrTokenNotFound = errors.New("token not found")
 var ErrTokenUsed = errors.New("token already used")
@@ -19,7 +25,7 @@ func (db *DB) CreateLinkToken(ctx context.Context, userID string) (string, error
 		return "", err
 	}
 	token := hex.EncodeToString(b)
-	expiresAt := time.Now().Add(24 * time.Hour)
+	expiresAt := time.Now().Add(LinkTokenTTL)
 
 	_, err := db.Exec(ctx, `
 		INSERT INTO telegram_link_tokens (token, user_id, expires_at)
@@ -28,36 +34,68 @@ func (db *DB) CreateLinkToken(ctx context.Context, userID string) (string, error
 	return token, err
 }
 
+// UseLinkToken redeems a one-time token and links the chat to its user.
+//
+// Redemption is a single conditional UPDATE inside a transaction: two chats
+// racing for the same token cannot both win, and if linking the chat fails the
+// token is not burned. The reason for a failure is looked up afterwards, only
+// to give the user a useful reply.
 func (db *DB) UseLinkToken(ctx context.Context, token string, chatID int64) (*User, error) {
-	var (
-		userID    string
-		expiresAt time.Time
-		usedAt    *time.Time
-	)
-	err := db.QueryRow(ctx, `
-		SELECT user_id, expires_at, used_at
-		FROM telegram_link_tokens WHERE token = $1
-	`, token).Scan(&userID, &expiresAt, &usedAt)
-	if err != nil {
+	if len(token) == 0 || len(token) > 64 {
 		return nil, ErrTokenNotFound
 	}
-	if usedAt != nil {
-		return nil, ErrTokenUsed
-	}
-	if time.Now().After(expiresAt) {
-		return nil, ErrTokenExpired
-	}
 
-	_, err = db.Exec(ctx, `UPDATE telegram_link_tokens SET used_at = now() WHERE token = $1`, token)
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	_, err = db.Exec(ctx, `UPDATE users SET telegram_chat_id = $1 WHERE id = $2`, chatID, userID)
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	var userID string
+	err = tx.QueryRow(ctx, `
+		UPDATE telegram_link_tokens t
+		SET used_at = now()
+		FROM users u
+		JOIN allowed_emails ae ON ae.email = u.email
+		WHERE t.token = $1
+		  AND t.user_id = u.id
+		  AND ae.is_active
+		  AND t.used_at IS NULL
+		  AND t.expires_at > now()
+		RETURNING t.user_id
+	`, token).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, db.linkTokenFailure(ctx, token)
+	}
 	if err != nil {
 		return nil, err
 	}
 
+	if _, err := tx.Exec(ctx, `UPDATE users SET telegram_chat_id = $1 WHERE id = $2`, chatID, userID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
 	return db.GetUserByID(ctx, userID)
+}
+
+// linkTokenFailure explains why a token could not be redeemed.
+func (db *DB) linkTokenFailure(ctx context.Context, token string) error {
+	var expiresAt time.Time
+	var usedAt *time.Time
+	err := db.QueryRow(ctx, `SELECT expires_at, used_at FROM telegram_link_tokens WHERE token = $1`, token).Scan(&expiresAt, &usedAt)
+	switch {
+	case err != nil:
+		return ErrTokenNotFound
+	case usedAt != nil:
+		return ErrTokenUsed
+	case time.Now().After(expiresAt):
+		return ErrTokenExpired
+	default:
+		// Valid token, but its owner is no longer allowed.
+		return ErrTokenNotFound
+	}
 }
 
 // GetLinkedChatIDs returns the Telegram chats of active users only: a revoked

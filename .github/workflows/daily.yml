@@ -6,6 +6,9 @@ on:
     - cron: '0 1 * * 1'    # 08:00 WIB Senin — fundamentals refresh
   workflow_dispatch:         # manual trigger dari GitHub UI
 
+permissions:
+  contents: read
+
 jobs:
   news-notify:
     runs-on: ubuntu-latest
@@ -16,9 +19,9 @@ jobs:
       run:
         working-directory: api
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: api/go.mod
           cache-dependency-path: api/go.sum
@@ -40,9 +43,9 @@ jobs:
       run:
         working-directory: api
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: api/go.mod
           cache-dependency-path: api/go.sum

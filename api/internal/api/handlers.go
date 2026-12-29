@@ -30,12 +30,15 @@ type Server struct {
 	fmp         *fmp.Client
 	edgar       *edgar.Client
 	botUsername string
+	cache       *ttlCache
 }
 
 func NewServer(db *store.DB, finnhub *news.FinnhubClient, marketaux *news.MarketauxClient, gemini *llm.GeminiClient, fmpClient *fmp.Client, edgarClient *edgar.Client, botUsername string, bot *telegram.Bot, telegramWebhookSecret string) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
-	s := &Server{db: db, finnhub: finnhub, marketaux: marketaux, gemini: gemini, fmp: fmpClient, edgar: edgarClient, botUsername: botUsername}
+	s := &Server{db: db, finnhub: finnhub, marketaux: marketaux, gemini: gemini, fmp: fmpClient, edgar: edgarClient, botUsername: botUsername, cache: newTTLCache(512)}
 	r := gin.Default()
+	// Nothing here depends on the client IP, so do not trust forwarded headers.
+	_ = r.SetTrustedProxies(nil)
 
 	r.GET("/healthz", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
 
@@ -51,17 +54,18 @@ func NewServer(db *store.DB, finnhub *news.FinnhubClient, marketaux *news.Market
 	{
 		v1.GET("/me", s.getMe)
 
-		user := v1.Group("", userMiddleware(db))
+		user := v1.Group("", userMiddleware(db), rateLimit(120, time.Minute))
+		heavy := rateLimit(20, time.Minute) // upstream APIs with small free quotas
 		user.GET("/watchlist", s.getWatchlist)
 		user.POST("/watchlist", s.addToWatchlist)
 		user.DELETE("/watchlist/:ticker", s.removeFromWatchlist)
 		user.GET("/stocks/compare", s.compareStocks) // must be before :ticker routes
-		user.GET("/stocks/:ticker/news", s.getStockNews)
-		user.GET("/stocks/:ticker/analyze", s.getStockAnalysis)
-		user.GET("/stocks/:ticker/fundamentals", s.getFundamentals)
-		user.GET("/stocks/:ticker/insider-trading", s.getInsiderTrading)
-		user.GET("/markets/news", s.getMarketsNews)
-		user.GET("/sectors", s.getSectors)
+		user.GET("/stocks/:ticker/news", heavy, s.getStockNews)
+		user.GET("/stocks/:ticker/analyze", heavy, s.getStockAnalysis)
+		user.GET("/stocks/:ticker/fundamentals", heavy, s.getFundamentals)
+		user.GET("/stocks/:ticker/insider-trading", heavy, s.getInsiderTrading)
+		user.GET("/markets/news", heavy, s.getMarketsNews)
+		user.GET("/sectors", heavy, s.getSectors)
 		user.POST("/telegram/link-token", s.createTelegramLinkToken)
 	}
 
@@ -159,6 +163,10 @@ func (s *Server) getStockNews(c *gin.Context) {
 	if !ok {
 		return
 	}
+	cacheKey := "news:" + ticker
+	if s.serveCached(c, cacheKey) {
+		return
+	}
 	to := time.Now()
 	from := to.AddDate(0, 0, -7)
 	ctx := c.Request.Context()
@@ -193,12 +201,19 @@ func (s *Server) getStockNews(c *gin.Context) {
 	if combined == nil {
 		combined = []news.Item{}
 	}
+	if len(combined) > 0 { // an empty list usually means the upstream failed; do not pin that
+		s.cache.set(cacheKey, 5*time.Minute, combined)
+	}
 	c.JSON(http.StatusOK, combined)
 }
 
 func (s *Server) getStockAnalysis(c *gin.Context) {
 	ticker, ok := tickerParam(c)
 	if !ok {
+		return
+	}
+	cacheKey := "analyze:" + ticker
+	if s.serveCached(c, cacheKey) {
 		return
 	}
 	to := time.Now()
@@ -237,6 +252,7 @@ func (s *Server) getStockAnalysis(c *gin.Context) {
 		fail(c, http.StatusBadGateway, "analysis unavailable", err)
 		return
 	}
+	s.cache.set(cacheKey, 15*time.Minute, analysis)
 	c.JSON(http.StatusOK, analysis)
 }
 
@@ -256,6 +272,9 @@ func (s *Server) createTelegramLinkToken(c *gin.Context) {
 }
 
 func (s *Server) getMarketsNews(c *gin.Context) {
+	if s.serveCached(c, "markets") {
+		return
+	}
 	ctx := c.Request.Context()
 
 	var (
@@ -304,7 +323,11 @@ func (s *Server) getMarketsNews(c *gin.Context) {
 		btcNews = []news.Item{}
 	}
 
-	c.JSON(http.StatusOK, gin.H{"global": globalNews, "btc": btcNews})
+	resp := gin.H{"global": globalNews, "btc": btcNews}
+	if len(globalNews) > 0 || len(btcNews) > 0 {
+		s.cache.set("markets", 5*time.Minute, resp)
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 // ── /sectors ──────────────────────────────────────────────────────────────────
@@ -334,6 +357,9 @@ type SectorData struct {
 }
 
 func (s *Server) getSectors(c *gin.Context) {
+	if s.serveCached(c, "sectors") {
+		return
+	}
 	ctx := c.Request.Context()
 
 	nameMap := make(map[string]string, len(sectorETFMeta))
@@ -399,10 +425,12 @@ func (s *Server) getSectors(c *gin.Context) {
 		}
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	resp := gin.H{
 		"sectors": sectors,
 		"insight": insight,
-	})
+	}
+	s.cache.set("sectors", 2*time.Minute, resp)
+	c.JSON(http.StatusOK, resp)
 }
 
 func (s *Server) getFundamentals(c *gin.Context) {
@@ -584,6 +612,10 @@ func (s *Server) getInsiderTrading(c *gin.Context) {
 	if !ok {
 		return
 	}
+	cacheKey := "insider:" + ticker
+	if s.serveCached(c, cacheKey) {
+		return
+	}
 	// Fetch up to 12 Form 4 filings from SEC EDGAR; each may contain multiple transactions
 	txns, err := s.edgar.GetInsiderTransactions(c.Request.Context(), ticker, 12)
 	if err != nil {
@@ -593,5 +625,6 @@ func (s *Server) getInsiderTrading(c *gin.Context) {
 	if txns == nil {
 		txns = []edgar.InsiderTransaction{}
 	}
+	s.cache.set(cacheKey, 30*time.Minute, txns)
 	c.JSON(http.StatusOK, txns)
 }
