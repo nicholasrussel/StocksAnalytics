@@ -29,6 +29,7 @@ func (db *DB) GetUserByEmail(ctx context.Context, email string) (*User, error) {
 		FROM users u
 		JOIN allowed_emails ae ON ae.email = u.email
 		WHERE u.email = $1
+		  AND ae.is_active
 	`, email).Scan(
 		&u.ID, &u.Email, &u.Name, &u.Role,
 		&u.TelegramChatID, &u.MinImportance, &u.DigestEnabled,

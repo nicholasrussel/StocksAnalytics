@@ -98,7 +98,9 @@ func (db *DB) GetNotifyCandidates(ctx context.Context) ([]NotifyCandidate, error
 		FROM news_items n
 		JOIN watchlist_items w ON w.ticker = n.ticker
 		JOIN users u ON u.id = w.user_id
-		WHERE n.analyzed_at IS NOT NULL
+		JOIN allowed_emails ae ON ae.email = u.email
+		WHERE ae.is_active
+		  AND n.analyzed_at IS NOT NULL
 		  AND n.importance IS NOT NULL
 		  AND n.importance >= u.min_importance
 		  AND n.published_at > now() - interval '48 hours'

@@ -68,9 +68,17 @@ func (db *DB) RemoveFromWatchlist(ctx context.Context, userID, ticker string) er
 	return err
 }
 
-// GetAllWatchlistTickers returns distinct tickers across all users' watchlists.
+// GetAllWatchlistTickers returns distinct tickers across the watchlists of
+// active users; a revoked user's tickers no longer use up API quota.
 func (db *DB) GetAllWatchlistTickers(ctx context.Context) ([]string, error) {
-	rows, err := db.Query(ctx, `SELECT DISTINCT ticker FROM watchlist_items ORDER BY ticker`)
+	rows, err := db.Query(ctx, `
+		SELECT DISTINCT w.ticker
+		FROM watchlist_items w
+		JOIN users u ON u.id = w.user_id
+		JOIN allowed_emails ae ON ae.email = u.email
+		WHERE ae.is_active
+		ORDER BY w.ticker
+	`)
 	if err != nil {
 		return nil, err
 	}

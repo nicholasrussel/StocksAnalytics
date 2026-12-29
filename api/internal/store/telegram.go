@@ -60,8 +60,16 @@ func (db *DB) UseLinkToken(ctx context.Context, token string, chatID int64) (*Us
 	return db.GetUserByID(ctx, userID)
 }
 
+// GetLinkedChatIDs returns the Telegram chats of active users only: a revoked
+// email must stop receiving alerts too.
 func (db *DB) GetLinkedChatIDs(ctx context.Context) ([]int64, error) {
-	rows, err := db.Query(ctx, `SELECT telegram_chat_id FROM users WHERE telegram_chat_id IS NOT NULL`)
+	rows, err := db.Query(ctx, `
+		SELECT u.telegram_chat_id
+		FROM users u
+		JOIN allowed_emails ae ON ae.email = u.email
+		WHERE u.telegram_chat_id IS NOT NULL
+		  AND ae.is_active
+	`)
 	if err != nil {
 		return nil, err
 	}
@@ -86,6 +94,7 @@ func (db *DB) GetUserByID(ctx context.Context, id string) (*User, error) {
 		FROM users u
 		JOIN allowed_emails ae ON ae.email = u.email
 		WHERE u.id = $1
+		  AND ae.is_active
 	`, id).Scan(
 		&u.ID, &u.Email, &u.Name, &u.Role,
 		&u.TelegramChatID, &u.MinImportance, &u.DigestEnabled,
